@@ -2,33 +2,143 @@
 
 ## 目次
 
-1. [優先度の高い要件](#優先度の高い要件)
+1. [環境検出メカニズム](#環境検出メカニズム)
+   - [__detect.hの役割](#__detect.hの役割)
+   - [__include.hの役割](#__include.hの役割)
+   - [実装例](#環境検出の実装例)
+
+2. [優先度の高い要件](#優先度の高い要件)
    - [エラー処理](#エラー処理)
    - [ログ出力](#ログ出力)
    - [GPIO関連インターフェース](#GPIO関連インターフェース)
    - [Arduino実装](#Arduino実装)
    - [エミュレーション実装](#エミュレーション実装)
 
-2. [データ入出力抽象化](#データ入出力抽象化)
+3. [データ入出力抽象化](#データ入出力抽象化)
    - [基底インターフェース](#基底インターフェース)
    - [連結可能なデータパイプライン](#連結可能なデータパイプライン)
    - [同期・非同期処理](#同期・非同期処理)
 
-3. [通信バス実装](#通信バス実装)
+4. [通信バス実装](#通信バス実装)
    - [SPI実装](#SPI実装)
    - [I2C実装](#I2C実装)
    - [UART実装](#UART実装)
    - [実装の優先順位](#実装の優先順位)
 
-4. [プラットフォーム固有実装](#プラットフォーム固有実装)
+5. [プラットフォーム固有実装](#プラットフォーム固有実装)
    - [ESP32シリーズ](#ESP32シリーズ)
    - [STM32シリーズ](#STM32シリーズ)
    - [Raspberry Piシリーズ](#Raspberry-Piシリーズ)
    - [SAMDシリーズ](#SAMDシリーズ)
 
-5. [将来的な拡張要件](#将来的な拡張要件)
+6. [将来的な拡張要件](#将来的な拡張要件)
    - [Cラッパー](#Cラッパー)
    - [追加プラットフォーム](#追加プラットフォーム)
+
+## 環境検出メカニズム
+
+FlexHALは複数のプラットフォーム、フレームワーク、RTOSに対応するため、コンパイル時に自動的に環境を検出する仕組みを実装します。この検出は主に`__detect.h`と`__include.h`の2種類のヘッダファイルを使用して実現します。
+
+### __detect.hの役割
+
+`__detect.h`は各フォルダに配置され、以下の役割を持ちます：
+
+- 親フォルダの`__detect.h`を最初にインクルードする
+- 所属するフォルダ階層がビルド環境に必要かどうかを検出するマクロを定義する
+- 検出結果は必ず0または1の値を持つマクロとして定義する
+- ユーザーがコンパイラオプションで事前に定義している場合はそれを尊重する
+
+検出には以下のような方法を使用します：
+- ビルド環境固有のマクロ（`defined(ARDUINO)`、`defined(ESP32)`など）
+- ヘッダファイルの存在確認（`__has_include(<freertos/FreeRTOS.h>)`など）
+
+検出結果は`FLEXHAL_DETECT_*階層名*`という形式のマクロに格納されます。例えば：
+- `FLEXHAL_DETECT_HARDWARE_CHIP_ESPRESSIF`
+- `FLEXHAL_DETECT_HARDWARE_CHIP_ESPRESSIF_ESP32`
+- `FLEXHAL_DETECT_FRAMEWORK_ARDUINO`
+
+### __include.hの役割
+
+`__include.h`は各フォルダに配置され、以下の役割を持ちます：
+
+- 同じフォルダ内の`__detect.h`をインクルードする
+- 検出結果に基づいて、必要なヘッダファイルのみをインクルードする
+- 検出に成功した場合のみ、サブフォルダの`__include.h`をインクルードする
+
+この仕組みにより、ビルド環境に関連するコードのみがコンパイルされ、不要なコードは除外されます。
+
+### 環境検出の実装例
+
+#### 例1: Espressifチップの検出（/FlexHAL/src/flexhal/hardware/chip/espressif/__detect.h）
+
+```cpp
+#include "../\_\_detect.h"
+
+#ifndef FLEXHAL_DETECT_HARDWARE_CHIP_ESPRESSIF
+ #if defined(ESP_PLATFORM)
+  #define FLEXHAL_DETECT_HARDWARE_CHIP_ESPRESSIF 1
+ #else
+  #define FLEXHAL_DETECT_HARDWARE_CHIP_ESPRESSIF 0
+ #endif
+#endif
+```
+
+#### 例2: ESP32チップの検出（/FlexHAL/src/flexhal/hardware/chip/espressif/esp32/__detect.h）
+
+```cpp
+#if __has_include("../__detect.h")
+ #include "../\_\_detect.h"
+#endif
+
+#ifndef FLEXHAL_DETECT_HARDWARE_CHIP_ESPRESSIF_ESP32
+ #if FLEXHAL_DETECT_HARDWARE_CHIP_ESPRESSIF   // 検出結果
+  #if __has_include(<sdkconfig.h>)
+   #include <sdkconfig.h>
+  #endif
+  #if defined(ESP32) || defined(CONFIG_IDF_TARGET)
+   #define FLEXHAL_DETECT_HARDWARE_CHIP_ESPRESSIF_ESP32 1
+  #endif
+ #endif
+#endif
+
+#ifndef FLEXHAL_DETECT_HARDWARE_CHIP_ESPRESSIF_ESP32
+ #define FLEXHAL_DETECT_HARDWARE_CHIP_ESPRESSIF_ESP32 0
+#endif
+```
+
+#### 例3: ESP32-S3チップの検出（/FlexHAL/src/flexhal/hardware/chip/espressif/esp32/esp32s3/__detect.h）
+
+```cpp
+#if __has_include("../__detect.h")
+ #include "../\_\_detect.h"
+#endif
+
+#ifndef FLEXHAL_DETECT_HARDWARE_CHIP_ESPRESSIF_ESP32_ESP32S3
+ #if FLEXHAL_DETECT_HARDWARE_CHIP_ESPRESSIF_ESP32   // 検出結果
+  #if defined(CONFIG_IDF_TARGET_ESP32S3)
+   #define FLEXHAL_DETECT_HARDWARE_CHIP_ESPRESSIF_ESP32_ESP32S3 1
+  #endif
+ #endif
+#endif
+
+#ifndef FLEXHAL_DETECT_HARDWARE_CHIP_ESPRESSIF_ESP32_ESP32S3
+ #define FLEXHAL_DETECT_HARDWARE_CHIP_ESPRESSIF_ESP32_ESP32S3 0
+#endif
+```
+
+#### 例4: インクルード制御（/FlexHAL/src/flexhal/hardware/chip/espressif/__include.h）
+
+```cpp
+#if __has_include("__detect.h")
+ #include "__detect.h"
+#endif
+
+#if FLEXHAL_DETECT_HARDWARE_CHIP_ESPRESSIF   // 検出結果
+ #include "espressif_common.h"    // Espressif共通のAPIヘッダ
+ #include "esp8266/__include.h"   // ESP8266のインクルード
+ #include "esp32/__include.h"     // ESP32のインクルード
+#endif
+```
 
 ## 優先度の高い要件
 
